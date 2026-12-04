@@ -1,0 +1,74 @@
+name: Build unsigned IPA
+
+# Builds VisionClaude for iPhone without signing, so Sideloadly can sign it
+# with your own Apple ID on Windows. Repo secret BUNDLE_ID is required.
+# APPLE_TEAM_ID, META_APP_ID, META_CLIENT_TOKEN are optional: if empty, the app
+# uses Meta Developer Mode (MetaAppID=0), so no Meta developer account is needed.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Configure bundle ID, team and Meta app
+        working-directory: ClaudeVision/ios
+        env:
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          META_APP_ID: ${{ secrets.META_APP_ID }}
+          META_CLIENT_TOKEN: ${{ secrets.META_CLIENT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BUNDLE_ID" ]; then echo "::error::Missing repo secret BUNDLE_ID"; exit 1; fi
+          META_APP_ID="${META_APP_ID:-0}"
+          META_CLIENT_TOKEN="${META_CLIENT_TOKEN:-0}"
+          echo "Meta mode: $([ "$META_APP_ID" = 0 ] && echo 'Developer Mode (no Meta account)' || echo 'registered app')"
+          PLIST=ClaudeVision/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :MWDAT:MetaAppID $META_APP_ID" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :MWDAT:ClientToken $META_CLIENT_TOKEN" "$PLIST"
+          sed -i '' "s|PRODUCT_BUNDLE_IDENTIFIER: .*|PRODUCT_BUNDLE_IDENTIFIER: $BUNDLE_ID|" project.yml
+          sed -i '' "s|DEVELOPMENT_TEAM: .*|DEVELOPMENT_TEAM: \"$APPLE_TEAM_ID\"|" project.yml
+          xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: ClaudeVision/ios
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ClaudeVision.xcodeproj \
+            -scheme ClaudeVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        working-directory: ClaudeVision/ios
+        run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry VisionClaude.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-ipa
+          path: ClaudeVision/ios/VisionClaude.ipa
+          retention-days: 30
